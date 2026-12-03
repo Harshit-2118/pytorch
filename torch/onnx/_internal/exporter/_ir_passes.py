@@ -19,6 +19,53 @@ _ONNX_DOMAIN = ""
 logger = logging.getLogger(__name__)
 
 
+def _rename_values(
+    model: ir.Model, values: Sequence[ir.Value], new_names: Sequence[str]
+) -> None:
+    renames: dict[ir.Value, str] = {}
+    for value, name in zip(values, new_names):
+        if not name:
+            raise ValueError("Input and output names cannot be empty.")
+        if value in renames and renames[value] != name:
+            raise ValueError("The same graph value cannot have different names.")
+        renames[value] = name
+
+    all_values = list(model.graph.inputs) + list(model.graph.initializers.values())
+    for node in ir.traversal.RecursiveGraphIterator(model.graph):
+        all_values.extend(value for value in node.inputs if value is not None)
+        all_values.extend(node.outputs)
+    all_values = list(dict.fromkeys(all_values))
+    requested_names = set(renames.values())
+    used_names = {value.name for value in all_values} | requested_names
+
+    # Preserve the requested names by moving other values out of their way.
+    displaced: dict[ir.Value, str] = {}
+    for value in all_values:
+        if value in renames or value.name not in requested_names:
+            continue
+        index = 1
+        candidate = f"{value.name}_{index}"
+        while candidate in used_names:
+            index += 1
+            candidate = f"{value.name}_{index}"
+        displaced[value] = candidate
+        used_names.add(candidate)
+
+    for value in renames:
+        value.metadata_props["pkg.torch.onnx.original_node_name"] = str(value.name)
+    replacements = displaced | renames
+    initializers = [
+        (value.graph, value) for value in replacements if value.is_initializer()
+    ]
+    # Detach initializer names together so permutations cannot collide midway.
+    for graph, value in initializers:
+        graph.initializers.pop(value.name)
+    for value, name in replacements.items():
+        value.name = name
+    for graph, value in initializers:
+        graph.initializers[value.name] = value
+
+
 def rename_inputs(model: ir.Model, new_names: Sequence[str]) -> None:
     unique_names = frozenset(new_names)
     if len(unique_names) != len(new_names):
@@ -30,9 +77,7 @@ def rename_inputs(model: ir.Model, new_names: Sequence[str]) -> None:
             seen.add(name)
         raise ValueError(f"Input names cannot be duplicated: {duplicates}")
 
-    for input, new_name in zip(model.graph.inputs, new_names):
-        input.metadata_props["pkg.torch.onnx.original_node_name"] = str(input.name)
-        input.name = new_name
+    _rename_values(model, model.graph.inputs, new_names)
 
 
 def rename_outputs(model: ir.Model, new_names: Sequence[str]) -> None:
@@ -46,9 +91,7 @@ def rename_outputs(model: ir.Model, new_names: Sequence[str]) -> None:
             seen.add(name)
         raise ValueError(f"Output names cannot be duplicated: {duplicates}")
 
-    for output, new_name in zip(model.graph.outputs, new_names):
-        output.metadata_props["pkg.torch.onnx.original_node_name"] = str(output.name)
-        output.name = new_name
+    _rename_values(model, model.graph.outputs, new_names)
 
 
 def _all_values(model: ir.Model):
