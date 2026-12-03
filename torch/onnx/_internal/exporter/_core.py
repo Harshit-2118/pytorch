@@ -1621,6 +1621,15 @@ def export(
         onnx_program.optimize()
         verbose_print("Optimize the ONNX graph... [OK]")
 
+    # Explicit names on distinct boundary values cannot share one ONNX name.
+    if input_names and output_names:
+        named_inputs = dict(zip(input_names, onnx_program.model.graph.inputs))
+        for name, output in zip(output_names, onnx_program.model.graph.outputs):
+            if name in named_inputs and named_inputs[name] is not output:
+                raise ValueError(
+                    f"Input and output names cannot overlap for different values: {name!r}"
+                )
+
     # Run the ONNX passes
     if input_names:
         _ir_passes.rename_inputs(onnx_program.model, input_names)
