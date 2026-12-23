@@ -6942,6 +6942,8 @@ def meta__scaled_dot_product_flash_attention_for_cpu(
     max_seqlen_batch_q = query.size(2)
 
     attention = torch.empty_like(query)
+    if attention.stride(-1) != 1:
+        attention.resize_(query.shape, memory_format=torch.contiguous_format)
     logsumexp = torch.empty(
         (
             batch_size,

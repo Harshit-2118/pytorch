@@ -3479,6 +3479,17 @@ class TestSDPACPU(NNTestCase):
             self.assertEqual(grad_k_actual, grad_k_ref, atol=tol_grad.atol, rtol=tol_grad.rtol)
             self.assertEqual(grad_v_actual, grad_v_ref, atol=tol_grad.atol, rtol=tol_grad.rtol)
 
+    def test_flash_attention_cpu_unfold_query(self, device):
+        # An overlapping query can produce a non-unit final stride in empty_like.
+        query = torch.randn(2, 3, 12, device=device).unfold(-1, 8, 1)
+        key = torch.randn(2, 3, 7, 8, device=device)
+        value = torch.randn_like(key)
+        with sdpa_kernel(SDPBackend.FLASH_ATTENTION):
+            actual = F.scaled_dot_product_attention(query, key, value)
+        with sdpa_kernel(SDPBackend.MATH):
+            expected = F.scaled_dot_product_attention(query, key, value)
+        self.assertEqual(actual, expected)
+
     @parametrize("n_heads", [[2, 4], [6, 4], [4, 0]])
     def test_flash_attention_for_cpu_invalid_num_heads(self, device, n_heads):
         # The CPU flash attention kernel maps query heads onto key/value heads
