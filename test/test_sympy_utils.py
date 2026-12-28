@@ -264,6 +264,24 @@ class TestNumbers(TestCase):
 class TestCppPrinter(TestCase):
     hw_classification = HardwareClassification.GENERIC
 
+    def test_cpp_comparison_operands(self):
+        from torch.utils._sympy import functions as fn
+
+        x, y, z = sympy.symbols("x y z", integer=True)
+        printer = CppPrinter()
+        for op, token in (
+            (fn.BitwiseFn_bitwise_and, "&"),
+            (fn.BitwiseFn_bitwise_or, "|"),
+            (fn.BitwiseFn_bitwise_xor, "^"),
+        ):
+            expr = op(x, y)
+            expected = f"(x {token} y)"
+            self.assertEqual(printer.doprint(expr), expected)
+            self.assertEqual(printer.doprint(expr < z), f"{expected} < z")
+            self.assertEqual(printer.doprint(z > expr), f"z > {expected}")
+        choice = printer.doprint(fn.Where(x < y, x, z))
+        self.assertTrue(choice.startswith("(") and choice.endswith(")"))
+
     def test_min_max_preserve_float_expressions(self):
         s0 = sympy.Symbol("s0")
         expr = TorchSymMin(
