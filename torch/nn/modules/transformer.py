@@ -576,12 +576,21 @@ class TransformerEncoder(Module):
         is_causal = _detect_is_causal_mask(mask, is_causal, seq_len)
 
         for mod in self.layers:
-            output = mod(
-                output,
-                src_mask=mask,
-                is_causal=is_causal,
-                src_key_padding_mask=src_key_padding_mask_for_layers,
-            )
+            if _preserve_padding and type(mod) is TransformerEncoderLayer:
+                output = mod(
+                    output,
+                    src_mask=mask,
+                    is_causal=is_causal,
+                    src_key_padding_mask=src_key_padding_mask_for_layers,
+                    _preserve_padding=True,
+                )
+            else:
+                output = mod(
+                    output,
+                    src_mask=mask,
+                    is_causal=is_causal,
+                    src_key_padding_mask=src_key_padding_mask_for_layers,
+                )
 
         if convert_to_nested:
             output = output.to_padded_tensor(0.0, src.size())
@@ -839,6 +848,7 @@ class TransformerEncoderLayer(Module):
         src_mask: Tensor | None = None,
         src_key_padding_mask: Tensor | None = None,
         is_causal: bool = False,
+        _preserve_padding: bool = False,
     ) -> Tensor:
         r"""Pass the input through the encoder layer.
 
@@ -897,10 +907,7 @@ class TransformerEncoderLayer(Module):
             why_not_sparsity_fast_path = "activation_relu_or_gelu was not True"
         elif self.norm1.eps != self.norm2.eps:
             why_not_sparsity_fast_path = "norm1.eps is not equal to norm2.eps"
-        elif (
-            src_key_padding_mask is not None
-            and src_key_padding_mask.device.type == "cpu"
-        ):
+        elif _preserve_padding and src_key_padding_mask is not None:
             # The dense CPU path uses SDPA with a broadcastable key mask.
             # This retains additive weights and safely handles fully masked rows.
             why_not_sparsity_fast_path = "CPU padding mask requires dense attention"
