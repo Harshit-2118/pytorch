@@ -434,6 +434,28 @@ def make_strided_sdpa_input(
 class TestTransformersGeneric(NNTestCase):
     hw_classification = HardwareClassification.GENERIC
 
+    def test_transformer_preserves_encoder_padding_for_decoder(self):
+        # Masking encoder keys does not exclude padded queries from decoder memory.
+        net = nn.Transformer(
+            d_model=8, nhead=2, num_encoder_layers=2, num_decoder_layers=1,
+            dim_feedforward=16, dropout=0.0, batch_first=True, device="cpu",
+        ).eval()
+        src = torch.randn(1, 3, 8, device="cpu")
+        tgt = torch.randn(1, 2, 8, device="cpu")
+        padding = torch.tensor([[False, False, True]], device="cpu")
+        additive = torch.zeros_like(padding, dtype=src.dtype)
+        for mask in (
+            padding,
+            additive.masked_fill(padding, float("-inf")),
+            additive.masked_fill(padding, -0.5),
+            torch.ones_like(padding),
+        ):
+            with self.subTest(mask=mask):
+                expected = net(src, tgt, src_key_padding_mask=mask)
+                with torch.no_grad():
+                    actual = net(src, tgt, src_key_padding_mask=mask)
+                torch.testing.assert_close(actual, expected, rtol=3e-5, atol=3e-5)
+
     def test_sdp_backend_pickle(self):
         for backend in SDPBackend.__members__.values():
             self.assertEqual(pickle.loads(pickle.dumps(backend)), backend)

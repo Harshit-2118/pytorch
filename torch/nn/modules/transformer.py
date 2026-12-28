@@ -280,12 +280,46 @@ class Transformer(Module):
                 "the feature number of src and tgt must be equal to d_model"
             )
 
-        memory = self.encoder(
-            src,
-            mask=src_mask,
-            src_key_padding_mask=src_key_padding_mask,
-            is_causal=src_is_causal,
-        )
+        # Encoder padding does not implicitly mask decoder cross-attention.
+        # Only veto the nested encoder conversion when we cannot guarantee that
+        # padded positions discarded by it are masked in cross-attention.
+        # The exact-class check preserves custom encoders' existing signatures.
+        if (
+            src_key_padding_mask is not None
+            and src_key_padding_mask.device.type == "cpu"
+            and src_key_padding_mask.dim() == 2
+            and not self.training
+            and type(self.encoder) is TransformerEncoder
+        ):
+            shared_bool_mask = (
+                src_key_padding_mask.dtype == torch.bool
+                and type(self.decoder) is TransformerDecoder
+                and memory_key_padding_mask is not None
+                and memory_key_padding_mask.dtype == torch.bool
+                and memory_key_padding_mask.device.type == "cpu"
+                and memory_mask is None
+                and not memory_is_causal
+                and not torch.compiler.is_compiling()
+                and (
+                    src_key_padding_mask is memory_key_padding_mask
+                    or torch.equal(src_key_padding_mask, memory_key_padding_mask)
+                )
+                and not bool(src_key_padding_mask.all(dim=1).any())
+            )
+            memory = self.encoder(
+                src,
+                mask=src_mask,
+                src_key_padding_mask=src_key_padding_mask,
+                is_causal=src_is_causal,
+                _preserve_padding=not shared_bool_mask,
+            )
+        else:
+            memory = self.encoder(
+                src,
+                mask=src_mask,
+                src_key_padding_mask=src_key_padding_mask,
+                is_causal=src_is_causal,
+            )
         output = self.decoder(
             tgt,
             memory,
@@ -412,6 +446,7 @@ class TransformerEncoder(Module):
         mask: Tensor | None = None,
         src_key_padding_mask: Tensor | None = None,
         is_causal: bool | None = None,
+        _preserve_padding: bool = False,
     ) -> Tensor:
         r"""Pass the input through the encoder layers in turn.
 
@@ -457,7 +492,9 @@ class TransformerEncoder(Module):
         is_fastpath_enabled = torch.backends.mha.get_fastpath_enabled()
         do_mask_check = getattr(self, "mask_check", True)
 
-        if not is_fastpath_enabled:
+        if _preserve_padding:
+            why_not_sparsity_fast_path = "decoder may consume padded encoder outputs"
+        elif not is_fastpath_enabled:
             why_not_sparsity_fast_path = (
                 "torch.backends.mha.get_fastpath_enabled() was not True"
             )
@@ -860,6 +897,13 @@ class TransformerEncoderLayer(Module):
             why_not_sparsity_fast_path = "activation_relu_or_gelu was not True"
         elif self.norm1.eps != self.norm2.eps:
             why_not_sparsity_fast_path = "norm1.eps is not equal to norm2.eps"
+        elif (
+            src_key_padding_mask is not None
+            and src_key_padding_mask.device.type == "cpu"
+        ):
+            # The dense CPU path uses SDPA with a broadcastable key mask.
+            # This retains additive weights and safely handles fully masked rows.
+            why_not_sparsity_fast_path = "CPU padding mask requires dense attention"
         elif src.is_nested and (
             src_key_padding_mask is not None or src_mask is not None
         ):
