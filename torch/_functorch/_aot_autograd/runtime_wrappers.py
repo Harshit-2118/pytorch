@@ -732,7 +732,18 @@ class _RuntimeForwardEpilogue:
                 else:
                     if not meta.mutates_data:
                         raise AssertionError("expected meta.mutates_data to be True")
-                if meta.is_leaf and original_inpt.requires_grad:
+                # A non-leaf trace can be reused with a leaf or a view of one.
+                # Only replay untracked mutations without recording a copy.
+                if original_inpt.requires_grad and (
+                    meta.is_leaf
+                    or (
+                        (meta.mutations_under_no_grad_or_inference_mode
+                         or meta.mutations_hidden_from_autograd or meta.preserved_input_edge)
+                        and (original_inpt.is_leaf or (
+                            original_inpt._base is not None and original_inpt._base.is_leaf
+                        ))
+                    )
+                ):
                     # We can hit this situation in this case:
                     #   def f(x):
                     #       x.detach().mul_(2)
@@ -1093,7 +1104,11 @@ def _create_runtime_wrapper(
                             )
                             buf.writeline(f"raise RuntimeError({msg_name})")
                         else:
-                            buf.writeline(f"{oi}.copy_({ui})")
+                            if meta.mutations_under_no_grad_or_inference_mode or meta.mutations_hidden_from_autograd or meta.preserved_input_edge:
+                                buf.writeline(f"if {oi}.requires_grad and ({oi}.is_leaf or ({oi}._base is not None and {oi}._base.is_leaf)): {oi}.detach().copy_({ui})")
+                                buf.writeline(f"else: {oi}.copy_({ui})")
+                            else:
+                                buf.writeline(f"{oi}.copy_({ui})")
             if not wrote_body:
                 buf.writeline("pass")
 

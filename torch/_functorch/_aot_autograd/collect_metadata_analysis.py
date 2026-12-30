@@ -43,7 +43,9 @@ from .descriptors import (
     InputMutationAOTOutput,
     IntermediateBaseAOTOutput,
     PlainAOTOutput,
+    SyntheticBaseAOTInput,
     TangentAOTInput,
+    ViewBaseAOTInput,
 )
 from .functional_utils import (
     are_all_mutations_hidden_from_autograd,
@@ -276,6 +278,15 @@ def run_functionalized_fw_and_collect_metadata(
             # precondition: The passed in function already handles unflattening inputs + flattening outputs
             flat_f_args = pytree.tree_map(_to_fun, flat_args)
             flat_f_args_descs = flat_args_descs
+            # A write through detach() may leave the original history intact
+            # even when grad mode is enabled. Avoid probing view histories.
+            before = {
+                id(t): t.grad_fn
+                for t, desc in zip(flat_f_args, flat_f_args_descs)
+                if not isinstance(desc, (SyntheticBaseAOTInput, ViewBaseAOTInput))
+                and type(t) is FunctionalTensor and t.requires_grad
+                and t._base is None and not t.is_leaf
+            }
             flat_f_outs = f(*flat_f_args)
 
             # Assert that f does NOT have an AOTOutputs in it, easy mistake to
@@ -332,6 +343,13 @@ def run_functionalized_fw_and_collect_metadata(
             input_info.append(
                 InputAliasInfo(
                     is_leaf=isinstance(arg, Tensor) and safe_is_leaf(arg),
+                    preserved_input_edge=(
+                        mutates_data and not mutates_metadata and requires_grad
+                        and not mutations_under_no_grad_or_inference_mode
+                        and not mutations_hidden_from_autograd
+                        and before.get(id(f_arg)) is not None
+                        and f_arg.grad_fn is before[id(f_arg)]
+                    ),
                     mutates_data=mutates_data,
                     mutates_metadata=mutates_metadata,
                     mutations_hidden_from_autograd=mutations_hidden_from_autograd,

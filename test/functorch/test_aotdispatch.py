@@ -1392,6 +1392,40 @@ class TestAOTAutograd(_TestAOTAutogradBase):
         self.verify_aot_autograd(F(), [x, y], dynamic=False)
         self.verify_aot_autograd(F(), [x, y], dynamic=True)
 
+    def test_replay_untracked_write_on_leaf(self):
+        for detached in (True, False):
+            def f(x):
+                if detached:
+                    x.detach().add_(2)
+                else:
+                    with torch.no_grad():
+                        x.add_(2)
+                return x * 2
+
+            compiled = aot_function(f, nop)
+            compiled(torch.ones(4, requires_grad=True) * 1).sum().backward()
+            for view in (False, True):
+                leaf = torch.ones(4, requires_grad=True)
+                x = leaf.view(-1) if view else leaf
+                out = compiled(x)
+                out.sum().backward()
+                self.assertEqual(out, torch.full_like(x, 6))
+                self.assertEqual(leaf, torch.full_like(x, 3))
+                self.assertEqual(leaf.grad, torch.full_like(x, 2))
+                self.assertEqual(x._version, 1)
+
+    def test_replay_tracked_write_still_raises(self):
+        def f(x):
+            x.add_(2)
+            return x * 2
+
+        compiled = aot_function(f, nop)
+        compiled(torch.ones(4, requires_grad=True) * 1).sum().backward()
+        x = torch.ones(4, requires_grad=True)
+        with self.assertRaisesRegex(RuntimeError, "leaf Variable"):
+            compiled(x)
+        self.assertEqual(x._version, 0)
+
     def test_input_mutation_simple(self):
         def f(a):
             a.mul_(2)

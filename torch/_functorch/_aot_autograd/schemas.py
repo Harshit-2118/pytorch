@@ -156,6 +156,8 @@ class InputAliasInfo:
     mutation_is_shallow_copy_data: bool
     requires_grad: bool
     keep_input_mutations: bool
+    # Replay-only hint. Do not change mutation partitioning or gradient tracing.
+    preserved_input_edge: bool = False
 
     def __post_init__(self) -> None:
         if self.mutates_storage_metadata:
